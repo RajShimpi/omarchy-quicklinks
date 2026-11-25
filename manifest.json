@@ -2,17 +2,21 @@
   "schemaVersion": 1,
   "id": "techspawn.quicklinks",
   "name": "Quick Links",
-  "version": "1.0.0",
-  "author": "Techspawn",
+  "version": "1.1.0",
+  "author": "Raj Shimpi",
   "license": "MIT",
-  "description": "Searchable launcher for the sites you open all day: helpdesk, Odoo instances, Shopify admins, Plane, GitLab…",
+  "description": "Searchable launcher for the sites you open all day: your own groups of links, opened in the browser or as web apps, or copied.",
+  "repository": "https://github.com/RajShimpi/omarchy-quicklinks",
   "kinds": ["bar-widget"],
-  "entryPoints": { "barWidget": "Panel.qml" },
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
   "barWidget": {
     "displayName": "Quick Links",
-    "description": "Search and open your work links",
+    "description": "Search, open and copy your links",
     "category": "Productivity",
     "allowMultiple": false,
-    "defaultSection": "right"
+    "defaultSection": "right",
+    "aliases": ["bookmarks", "links", "launcher"]
   }
 }

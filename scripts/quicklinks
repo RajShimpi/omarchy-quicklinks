@@ -1,0 +1,45 @@
+#!/bin/bash
+# File handling for the Quick Links panel.
+#   quicklinks secure   make the settings file owner-only
+#   quicklinks init     create a starter settings file if there is none
+set -uo pipefail
+
+config="$HOME/.config/omarchy/quicklinks.json"
+
+# Links can be private, so only you may read the file: also one written by an
+# older version or by your editor. Only the mode changes, never the content.
+secure() {
+  local mode
+  [[ -f $config && -O $config ]] || return 0
+  mode=$(stat -Lc %a -- "$config") || return 1
+  [[ $mode == *00 ]] || chmod go= -- "$config"
+}
+
+init() {
+  [[ -e $config || -L $config ]] && return 0
+  mkdir -p "$(dirname "$config")" || return 1
+  # noclobber: an existing file is never replaced.
+  (
+    umask 077
+    set -C
+    cat >"$config" <<'JSON'
+{
+  "groups": [
+    {
+      "name": "Omarchy",
+      "links": [
+        { "name": "Omarchy", "url": "https://omarchy.org" },
+        { "name": "Plugin marketplace", "url": "https://omarchyplugins.com", "app": true }
+      ]
+    }
+  ]
+}
+JSON
+  )
+}
+
+case "${1:-}" in
+  secure) secure ;;
+  init) init && secure ;;
+  *) echo "usage: quicklinks secure|init" >&2; exit 2 ;;
+esac

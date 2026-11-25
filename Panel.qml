@@ -22,6 +22,9 @@ Panel {
   property string error: ""
   property string query: ""
   property int cursor: 0
+  property string notice: ""
+
+  readonly property string helper: decodeURIComponent(Qt.resolvedUrl("scripts/quicklinks").toString().replace(/^file:\/\//, ""))
 
   // Flat list of { group, link } rows that match the query.
   readonly property var rows: {
@@ -40,7 +43,12 @@ Panel {
   function parse(text) {
     try {
       var d = JSON.parse(text)
-      groups = Array.isArray(d.groups) ? d.groups : []
+      groups = (Array.isArray(d.groups) ? d.groups : []).filter(function(g) { return !!g }).map(function(g) {
+        var links = (Array.isArray(g.links) ? g.links : []).filter(function(l) { return l && l.url })
+        return { name: String(g.name || "Links"), links: links.map(function(l) {
+          return { name: String(l.name || l.url), url: String(l.url), icon: String(l.icon || ""), app: !!l.app }
+        }) }
+      })
       error = ""
     } catch (e) {
       groups = []
@@ -48,28 +56,87 @@ Panel {
     }
   }
 
+  // The address to open, or "" when it is not safe to hand to a launcher: one
+  // starting with "-" would be read as an option. A bare host gets https://.
+  function address(url) {
+    var u = String(url || "").trim()
+    if (u === "" || u.charAt(0) === "-" || /[\x00-\x1f\x7f]/.test(u)) return ""
+    // "localhost:3000" and "example.com:8443/x" are hosts, not schemes.
+    var hostPort = /^(localhost|[a-z0-9-]+(\.[a-z0-9-]+)+):[0-9]+([\/?#]|$)/i.test(u)
+    if (u.charAt(0) === "/" || (!hostPort && /^[a-z][a-z0-9+.-]*:/i.test(u))) return u
+    return "https://" + u
+  }
+
   function openLink(l) {
-    if (!l || !l.url) return
-    if (l.app) Quickshell.execDetached(["omarchy-launch-webapp", l.url])
-    else Quickshell.execDetached(["xdg-open", l.url])
+    var u = l ? address(l.url) : ""
+    if (u === "") { notice = "That link has no address that can be opened"; return }
+    if (l.app && /^https?:\/\//i.test(u)) Quickshell.execDetached(["omarchy-launch-webapp", u])
+    else Quickshell.execDetached(["xdg-open", u])
     close()
   }
 
+  // The address goes to wl-copy on stdin, never in the process arguments.
   function copyLink(l) {
-    Quickshell.execDetached(["wl-copy", l.url])
-    Quickshell.execDetached(["omarchy-notification-send", "-g", "󰅍", "Link copied", l.name])
+    if (!l || copyProc.running) return
+    copyProc.url = l.url
+    copyProc.label = l.name
+    copyProc.stdinEnabled = true
+    copyProc.running = true
   }
 
-  onOpenedChanged: if (opened) { query = ""; cursor = 0; search.text = ""; search.forceActiveFocus() }
-  onQueryChanged: cursor = 0
+  // Writes a starter file the first time; an existing file is left as it is.
+  function editConfig() {
+    if (!initProc.running) initProc.running = true
+  }
+
+  // Owner-only settings file, also after an editor rewrote it.
+  function secureFiles() {
+    if (!secureProc.running) secureProc.running = true
+  }
+
+  Process {
+    id: copyProc
+    property string url: ""
+    property string label: ""
+    command: ["wl-copy", "--type", "text/plain"]
+    onStarted: {
+      copyProc.write(copyProc.url)
+      copyProc.stdinEnabled = false
+    }
+    onExited: function(code) {
+      root.notice = code === 0 ? "Copied link: " + copyProc.label : "Couldn't copy the link to the clipboard"
+    }
+  }
+
+  Process {
+    id: secureProc
+    command: [root.helper, "secure"]
+  }
+
+  Process {
+    id: initProc
+    command: [root.helper, "init"]
+    onExited: function(code) {
+      if (code !== 0) { root.error = "Couldn't create " + root.configPath; return }
+      configFile.reload()
+      Quickshell.execDetached(["omarchy-launch-editor", root.configPath])
+      root.close()
+    }
+  }
+
+  Component.onCompleted: secureFiles()
+  onRowsChanged: if (cursor >= rows.length) cursor = 0
+  onOpenedChanged: if (opened) { query = ""; cursor = 0; notice = ""; search.text = ""; search.forceActiveFocus(); configFile.reload(); secureFiles() }
+  onQueryChanged: { cursor = 0; notice = "" }
 
   FileView {
+    id: configFile
     path: root.configPath
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
-    onLoaded: root.parse(text())
-    onLoadFailed: root.error = "No config yet: " + root.configPath
+    onLoaded: { root.parse(text()); root.secureFiles() }
+    onLoadFailed: { root.groups = []; root.error = "No settings yet. Press Edit links to create " + root.configPath }
   }
 
   implicitWidth: button.implicitWidth
@@ -115,11 +182,12 @@ Panel {
           else if (e.key === Qt.Key_Up || (e.key === Qt.Key_K && e.modifiers & Qt.ControlModifier)) { if (n) root.cursor = (root.cursor - 1 + n) % n; e.accepted = true }
           else if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) { if (n) root.openLink(root.rows[root.cursor].link); e.accepted = true }
           else if (e.key === Qt.Key_C && (e.modifiers & Qt.ControlModifier) && search.selectedText === "") { if (n) root.copyLink(root.rows[root.cursor].link); e.accepted = true }
-          else if (e.key === Qt.Key_Tab) { root.switchPanel(e.modifiers & Qt.ShiftModifier ? -1 : 1); e.accepted = true }
+          else if (e.key === Qt.Key_Tab || e.key === Qt.Key_Backtab) { root.switchPanel(e.key === Qt.Key_Backtab || e.modifiers & Qt.ShiftModifier ? -1 : 1); e.accepted = true }
         }
       }
 
       Text {
+        textFormat: Text.PlainText
         visible: root.error !== ""
         width: parent.width
         wrapMode: Text.Wrap
@@ -127,6 +195,17 @@ Panel {
         color: Commons.Color.accent
         font.family: root.font
         font.pixelSize: Style.font.bodySmall
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        visible: root.notice !== ""
+        width: parent.width
+        text: root.notice
+        color: Qt.darker(root.fg, 1.4)
+        font.family: root.font
+        font.pixelSize: Style.font.caption
+        elide: Text.ElideRight
       }
 
       Flickable {
@@ -182,6 +261,7 @@ Panel {
                   spacing: Style.space(10)
 
                   Text {
+                    textFormat: Text.PlainText
                     width: Style.space(20)
                     anchors.verticalCenter: parent.verticalCenter
                     text: row.modelData.link.icon || (row.modelData.link.app ? "󰖟" : "󰌷")
@@ -193,6 +273,7 @@ Panel {
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width - Style.space(70)
                     Text {
+                      textFormat: Text.PlainText
                       width: parent.width
                       text: row.modelData.link.name
                       color: root.fg
@@ -202,6 +283,7 @@ Panel {
                       elide: Text.ElideRight
                     }
                     Text {
+                      textFormat: Text.PlainText
                       width: parent.width
                       text: row.modelData.link.url.replace(/^https?:\/\//, "")
                       color: Qt.darker(root.fg, 1.7)
@@ -211,6 +293,7 @@ Panel {
                     }
                   }
                   Text {
+                    textFormat: Text.PlainText
                     anchors.verticalCenter: parent.verticalCenter
                     text: "󰆏"
                     color: copyArea.containsMouse ? Commons.Color.accent : Qt.darker(root.fg, 1.6)
@@ -241,6 +324,7 @@ Panel {
           }
 
           Text {
+            textFormat: Text.PlainText
             visible: root.rows.length === 0 && root.error === ""
             width: parent.width
             topPadding: Style.space(10)
@@ -262,7 +346,7 @@ Panel {
         fontFamily: root.font
         bordered: true
         tooltipText: root.configPath
-        onClicked: { Quickshell.execDetached(["omarchy-launch-editor", root.configPath]); root.close() }
+        onClicked: root.editConfig()
       }
     }
   }
