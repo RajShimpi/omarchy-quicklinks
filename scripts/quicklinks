@@ -1,10 +1,26 @@
 #!/bin/bash
 # File handling for the Quick Links panel.
+#   quicklinks list     print the links as JSON, within fixed limits
 #   quicklinks secure   make the settings file owner-only
 #   quicklinks init     create a starter settings file if there is none
+#
+# The panel runs inside the desktop shell, so it never reads the settings file
+# itself. "list" is the only reader: it refuses a file over MAX_BYTES, keeps at
+# most MAX_GROUPS groups and MAX_LINKS links, cuts long names, and prints at
+# most MAX_OUT bytes.
+#
+# list exits with: 0 printed, 3 no settings file, 4 file too large,
+# 5 not usable (the reason is one line on stderr).
 set -uo pipefail
 
 config="$HOME/.config/omarchy/quicklinks.json"
+
+MAX_BYTES=262144
+MAX_GROUPS=100
+MAX_LINKS=1000
+MAX_LABEL=200
+MAX_ADDRESS=4096
+MAX_OUT=1048576
 
 # Links can be private, so only you may read the file: also one written by an
 # older version or by your editor. Only the mode changes, never the content.
@@ -39,8 +55,68 @@ JSON
   )
 }
 
+# What the panel gets: {"groups":[{"name","links":[{"name","url","icon","app"}]}],"cut":bool}.
+# "cut" says that groups or links were left out because of the limits. An
+# address over MAX_ADDRESS bytes is dropped rather than cut short: a cut
+# address would open a different page.
+read -r -d '' filter <<'JQ' || true
+def text: if type == "string" then . elif type == "number" or type == "boolean" then tostring else "" end;
+def items: if type == "array" then .[] else empty end;
+if type != "object" then error("the top level must be an object with \"groups\"") else . end
+| [ limit($maxGroups + 1; .groups | items | select(type == "object")) ] as $groups
+| reduce $groups[0:$maxGroups][] as $group (
+    { groups: [], left: $maxLinks, cut: (($groups | length) > $maxGroups) };
+    .left as $left
+    | [ limit($left + 1;
+          $group.links | items | select(type == "object")
+          | (.url | text) as $url
+          | select($url != "" and ($url | utf8bytelength) <= $maxAddress)
+          | { name: ((.name | text) | if . == "" then $url else . end | .[0:$maxLabel]),
+              url: $url,
+              icon: ((.icon | text) | .[0:2]),
+              app: ((.app // false) | . != false and . != 0 and . != "") }
+        ) ] as $links
+    | if ($links | length) > $left then .cut = true else . end
+    | if $left > 0 and ($links | length) > 0 then
+        .groups += [ { name: (($group.name | text) | if . == "" then "Links" else . end | .[0:$maxLabel]),
+                       links: $links[0:$left] } ]
+        | .left -= ([ ($links | length), $left ] | min)
+      else . end
+  )
+| { groups: .groups, cut: .cut }
+JQ
+
+list() {
+  local size result
+  secure
+  [[ -e $config ]] || return 3
+  if [[ ! -f $config || ! -r $config ]]; then
+    echo "it is not a file that can be read" >&2
+    return 5
+  fi
+  size=$(stat -L -c %s -- "$config" 2>/dev/null) || { echo "its size can't be checked" >&2; return 5; }
+  (( size <= MAX_BYTES )) || return 4
+  if ! command -v jq >/dev/null; then
+    echo "jq is not installed" >&2
+    return 5
+  fi
+  # The size was checked above; head makes sure no more than that is read even
+  # if the file grows in between.
+  if ! result=$(head -c "$MAX_BYTES" -- "$config" | timeout 5 jq -c \
+    --argjson maxGroups "$MAX_GROUPS" --argjson maxLinks "$MAX_LINKS" \
+    --argjson maxLabel "$MAX_LABEL" --argjson maxAddress "$MAX_ADDRESS" \
+    "$filter" 2>&1); then
+    result=${result%%$'\n'*}
+    result=${result#jq: }
+    printf '%s\n' "${result:0:300}" >&2
+    return 5
+  fi
+  printf '%s\n' "$result" | head -c "$MAX_OUT"
+}
+
 case "${1:-}" in
+  list) list ;;
   secure) secure ;;
   init) init && secure ;;
-  *) echo "usage: quicklinks secure|init" >&2; exit 2 ;;
+  *) echo "usage: quicklinks list|secure|init" >&2; exit 2 ;;
 esac

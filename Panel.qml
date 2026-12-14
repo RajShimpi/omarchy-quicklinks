@@ -8,6 +8,11 @@ import qs.Ui
 // Quick Links: type to filter, Enter opens the top match. Links live in
 // ~/.config/omarchy/quicklinks.json; "app": true opens a link as a web app
 // window instead of a browser tab.
+//
+// The panel runs inside the desktop shell and never reads that file itself.
+// scripts/quicklinks list reads it within fixed limits (file size, groups,
+// links, name lengths) and hands over a bounded list; apply() checks the same
+// limits again, so what is kept and searched here is always small.
 Panel {
   id: root
   moduleName: "techspawn.quicklinks"
@@ -19,6 +24,8 @@ Panel {
   readonly property string font: root.bar ? root.bar.fontFamily : Style.font.family
 
   property var groups: []
+  // Set when the settings hold more groups or links than the limits allow.
+  property bool cut: false
   property string error: ""
   property string query: ""
   property int cursor: 0
@@ -26,25 +33,30 @@ Panel {
 
   readonly property string helper: decodeURIComponent(Qt.resolvedUrl("scripts/quicklinks").toString().replace(/^file:\/\//, ""))
 
-  // The panel lives in the long-running shell, so a very large settings file
-  // must not turn into thousands of rows: only the first maxRows matches are
-  // drawn, and typing narrows them down.
-  readonly property int maxRows: 200
+  // The same limits as in scripts/quicklinks. The helper applies them before
+  // anything reaches the shell; apply() applies them again to what it is given.
+  readonly property int maxGroups: 100
+  readonly property int maxLinks: 1000
   readonly property int maxLabel: 200
   readonly property int maxAddress: 4096
+  // The helper never prints more than this many bytes.
+  readonly property int maxOutput: 1048576
+  // Of the matches, only the first maxRows are drawn; typing narrows them down.
+  readonly property int maxRows: 200
+  readonly property int maxQuery: 200
 
   // Flat list of { group, link } rows that match the query, and whether more
-  // matched than are shown.
+  // matched than are shown. It goes over at most maxLinks links, and what each
+  // one is matched against was put together once, in apply().
   readonly property var matches: {
-    var words = query.trim().toLowerCase().split(/\s+/).filter(function(w) { return w !== "" })
+    var words = query.slice(0, maxQuery).trim().toLowerCase().split(/\s+/).filter(function(w) { return w !== "" }).slice(0, 10)
     var out = []
     var more = false
     for (var i = 0; i < groups.length && !more; i++) {
       var g = groups[i]
       for (var j = 0; j < g.links.length; j++) {
         var l = g.links[j]
-        var hay = (l.name + " " + l.url + " " + g.name).toLowerCase()
-        if (!words.every(function(w) { return hay.indexOf(w) >= 0 })) continue
+        if (!words.every(function(w) { return l.hay.indexOf(w) >= 0 })) continue
         if (out.length >= maxRows) { more = true; break }
         out.push({ group: g.name, link: l })
       }
@@ -66,22 +78,64 @@ Panel {
     return out
   }
 
-  function parse(text) {
+  // Takes what "quicklinks list" printed. Nothing is parsed past maxOutput,
+  // and no more than maxGroups groups and maxLinks links are kept, whatever
+  // the text holds.
+  function apply(text) {
+    var kept = []
+    var over = false
     try {
+      if (text.length > maxOutput) throw new Error("the list is too large")
       var d = JSON.parse(text)
-      // An address longer than maxAddress is dropped rather than cut short: a
-      // cut address would open a different page.
-      groups = (Array.isArray(d.groups) ? d.groups : []).filter(function(g) { return !!g }).map(function(g) {
-        var links = (Array.isArray(g.links) ? g.links : []).filter(function(l) { return l && l.url && String(l.url).length <= maxAddress })
-        return { name: String(g.name || "Links").slice(0, maxLabel), links: links.map(function(l) {
-          return { name: String(l.name || l.url).slice(0, maxLabel), url: String(l.url), icon: firstGlyphs(String(l.icon || ""), 2), app: !!l.app }
-        }) }
-      })
+      var all = d && Array.isArray(d.groups) ? d.groups : []
+      over = !!(d && d.cut) || all.length > maxGroups
+      var left = maxLinks
+      for (var i = 0; i < all.length && i < maxGroups && left > 0; i++) {
+        var g = all[i]
+        if (!g || !Array.isArray(g.links)) continue
+        var name = String(g.name || "Links").slice(0, maxLabel)
+        var links = []
+        for (var j = 0; j < g.links.length; j++) {
+          var l = g.links[j]
+          // An address longer than maxAddress is dropped rather than cut
+          // short: a cut address would open a different page.
+          if (!l || !l.url || String(l.url).length > maxAddress) continue
+          if (left <= 0) { over = true; break }
+          var label = String(l.name || l.url).slice(0, maxLabel)
+          var url = String(l.url)
+          links.push({ name: label, url: url, icon: firstGlyphs(String(l.icon || ""), 2), app: !!l.app, hay: (label + " " + url + " " + name).toLowerCase() })
+          left--
+        }
+        if (links.length) kept.push({ name: name, links: links })
+      }
       error = ""
     } catch (e) {
-      groups = []
-      error = "quicklinks.json has an error: " + e.message
+      kept = []
+      over = false
+      error = "The links could not be read: " + e.message
     }
+    groups = kept
+    cut = over
+  }
+
+  // Reads the settings again through the helper. One read at a time: a request
+  // that comes in while one is running is done right after it, so the list
+  // never ends up older than the last request.
+  property bool loadAgain: false
+  function load() {
+    if (loadProc.running) { loadAgain = true; return }
+    loadAgain = false
+    loadProc.running = true
+  }
+
+  function loaded(code, out, err) {
+    if (code === 0) { apply(out); return }
+    groups = []
+    cut = false
+    if (code === 3) error = "No settings yet. Press Edit links to create " + configPath
+    else if (code === 4) error = "quicklinks.json is larger than 256 KiB, so it was not read. Remove some links to use it."
+    else if (code === 5) error = "quicklinks.json can't be used: " + String(err || "").split("\n")[0].slice(0, 300)
+    else error = "quicklinks.json could not be read"
   }
 
   // The address to open, or "" when it is not safe to hand to a launcher: one
@@ -117,11 +171,6 @@ Panel {
     if (!initProc.running) initProc.running = true
   }
 
-  // Owner-only settings file, also after an editor rewrote it.
-  function secureFiles() {
-    if (!secureProc.running) secureProc.running = true
-  }
-
   Process {
     id: copyProc
     property string url: ""
@@ -136,9 +185,24 @@ Panel {
     }
   }
 
+  // "list" also makes the settings file owner-only, as it does after an
+  // editor rewrote it.
   Process {
-    id: secureProc
-    command: [root.helper, "secure"]
+    id: loadProc
+    command: [root.helper, "list"]
+    stdout: StdioCollector { id: loadOut }
+    stderr: StdioCollector { id: loadErr }
+    onExited: function(code) {
+      root.loaded(code, loadOut.text, loadErr.text)
+      if (root.loadAgain) root.load()
+    }
+  }
+
+  // A read that has not finished after eight seconds is stopped.
+  Timer {
+    interval: 8000
+    running: loadProc.running
+    onTriggered: loadProc.running = false
   }
 
   Process {
@@ -146,26 +210,18 @@ Panel {
     command: [root.helper, "init"]
     onExited: function(code) {
       if (code !== 0) { root.error = "Couldn't create " + root.configPath; return }
-      configFile.reload()
+      root.load()
       Quickshell.execDetached(["omarchy-launch-editor", root.configPath])
       root.close()
     }
   }
 
-  Component.onCompleted: secureFiles()
+  // Read once at start, so the first opening has the links, and again on
+  // every opening, which picks up what was edited in between.
+  Component.onCompleted: load()
   onRowsChanged: if (cursor >= rows.length) cursor = 0
-  onOpenedChanged: if (opened) { query = ""; cursor = 0; notice = ""; search.text = ""; search.forceActiveFocus(); configFile.reload(); secureFiles() }
+  onOpenedChanged: if (opened) { query = ""; cursor = 0; notice = ""; search.text = ""; search.forceActiveFocus(); load() }
   onQueryChanged: { cursor = 0; notice = "" }
-
-  FileView {
-    id: configFile
-    path: root.configPath
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: { root.parse(text()); root.secureFiles() }
-    onLoadFailed: { root.groups = []; root.error = "No settings yet. Press Edit links to create " + root.configPath }
-  }
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -202,6 +258,7 @@ Panel {
         placeholderText: "Search links…  (Enter opens, Ctrl+C copies)"
         foreground: root.fg
         font.family: root.font
+        maximumLength: root.maxQuery
         onTextChanged: root.query = text
         Keys.onPressed: function(e) {
           var n = root.rows.length
@@ -368,10 +425,12 @@ Panel {
       // Below the list, not inside it, so it is seen without scrolling to the end.
       Text {
         textFormat: Text.PlainText
-        visible: root.matches.more
+        visible: text !== ""
         width: parent.width
+        wrapMode: Text.Wrap
         horizontalAlignment: Text.AlignHCenter
-        text: "Showing the first " + root.maxRows + " links. Type to narrow them down."
+        text: (root.matches.more ? "Showing the first " + root.maxRows + " links. Type to narrow them down. " : "")
+          + (root.cut ? "quicklinks.json holds more: only the first " + root.maxLinks + " links in the first " + root.maxGroups + " groups are used." : "")
         color: Qt.darker(root.fg, 1.5)
         font.family: root.font
         font.pixelSize: Style.font.caption
