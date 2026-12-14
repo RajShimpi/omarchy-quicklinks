@@ -30,7 +30,7 @@ omarchy plugin add https://github.com/RajShimpi/omarchy-quicklinks --enable
 ```
 
 That is the whole install: the widget appears in the bar (right side by default;
-`omarchy bar put techspawn.quicklinks --section left` moves it). Open the panel
+`omarchy bar move techspawn.quicklinks --section left` moves it). Open the panel
 and click **Edit links**.
 
 To open it with a key, bind this command:
