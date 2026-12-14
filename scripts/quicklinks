@@ -8,10 +8,11 @@ config="$HOME/.config/omarchy/quicklinks.json"
 
 # Links can be private, so only you may read the file: also one written by an
 # older version or by your editor. Only the mode changes, never the content.
+# A symlink is not followed: the file it points to is left as it is.
 secure() {
   local mode
-  [[ -f $config && -O $config ]] || return 0
-  mode=$(stat -Lc %a -- "$config") || return 1
+  [[ -f $config && ! -L $config && -O $config ]] || return 0
+  mode=$(stat -c %a -- "$config") || return 1
   [[ $mode == *00 ]] || chmod go= -- "$config"
 }
 

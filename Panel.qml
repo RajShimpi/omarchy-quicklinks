@@ -26,27 +26,55 @@ Panel {
 
   readonly property string helper: decodeURIComponent(Qt.resolvedUrl("scripts/quicklinks").toString().replace(/^file:\/\//, ""))
 
-  // Flat list of { group, link } rows that match the query.
-  readonly property var rows: {
-    var q = query.trim().toLowerCase()
+  // The panel lives in the long-running shell, so a very large settings file
+  // must not turn into thousands of rows: only the first maxRows matches are
+  // drawn, and typing narrows them down.
+  readonly property int maxRows: 200
+  readonly property int maxLabel: 200
+  readonly property int maxAddress: 4096
+
+  // Flat list of { group, link } rows that match the query, and whether more
+  // matched than are shown.
+  readonly property var matches: {
+    var words = query.trim().toLowerCase().split(/\s+/).filter(function(w) { return w !== "" })
     var out = []
-    groups.forEach(function(g) {
-      (g.links || []).forEach(function(l) {
+    var more = false
+    for (var i = 0; i < groups.length && !more; i++) {
+      var g = groups[i]
+      for (var j = 0; j < g.links.length; j++) {
+        var l = g.links[j]
         var hay = (l.name + " " + l.url + " " + g.name).toLowerCase()
-        if (q === "" || q.split(/\s+/).every(function(w) { return hay.indexOf(w) >= 0 }))
-          out.push({ group: g.name, link: l })
-      })
-    })
+        if (!words.every(function(w) { return hay.indexOf(w) >= 0 })) continue
+        if (out.length >= maxRows) { more = true; break }
+        out.push({ group: g.name, link: l })
+      }
+    }
+    return { rows: out, more: more }
+  }
+  readonly property var rows: matches.rows
+
+  // The first `count` characters of `text`, never half of a glyph: the Nerd
+  // Font icons lie past U+FFFF and take two UTF-16 units each.
+  function firstGlyphs(text, count) {
+    var out = ""
+    for (var i = 0; i < text.length && count > 0; count--) {
+      var unit = text.charCodeAt(i)
+      var size = unit >= 0xD800 && unit <= 0xDBFF && i + 1 < text.length ? 2 : 1
+      out += text.substr(i, size)
+      i += size
+    }
     return out
   }
 
   function parse(text) {
     try {
       var d = JSON.parse(text)
+      // An address longer than maxAddress is dropped rather than cut short: a
+      // cut address would open a different page.
       groups = (Array.isArray(d.groups) ? d.groups : []).filter(function(g) { return !!g }).map(function(g) {
-        var links = (Array.isArray(g.links) ? g.links : []).filter(function(l) { return l && l.url })
-        return { name: String(g.name || "Links"), links: links.map(function(l) {
-          return { name: String(l.name || l.url), url: String(l.url), icon: String(l.icon || ""), app: !!l.app }
+        var links = (Array.isArray(g.links) ? g.links : []).filter(function(l) { return l && l.url && String(l.url).length <= maxAddress })
+        return { name: String(g.name || "Links").slice(0, maxLabel), links: links.map(function(l) {
+          return { name: String(l.name || l.url).slice(0, maxLabel), url: String(l.url), icon: firstGlyphs(String(l.icon || ""), 2), app: !!l.app }
         }) }
       })
       error = ""
@@ -335,6 +363,18 @@ Panel {
             font.pixelSize: Style.font.bodySmall
           }
         }
+      }
+
+      // Below the list, not inside it, so it is seen without scrolling to the end.
+      Text {
+        textFormat: Text.PlainText
+        visible: root.matches.more
+        width: parent.width
+        horizontalAlignment: Text.AlignHCenter
+        text: "Showing the first " + root.maxRows + " links. Type to narrow them down."
+        color: Qt.darker(root.fg, 1.5)
+        font.family: root.font
+        font.pixelSize: Style.font.caption
       }
 
       Button {

@@ -26,11 +26,12 @@ The search box has the focus when the panel opens:
 ## Install
 
 ```bash
-omarchy plugin add https://github.com/RajShimpi/omarchy-quicklinks
-omarchy bar put techspawn.quicklinks
+omarchy plugin add https://github.com/RajShimpi/omarchy-quicklinks --enable
 ```
 
-Open the panel and click **Edit links**.
+That is the whole install: the widget appears in the bar (right side by default;
+`omarchy bar put techspawn.quicklinks --section left` moves it). Open the panel
+and click **Edit links**.
 
 To open it with a key, bind this command:
 
@@ -61,10 +62,13 @@ existing file is never overwritten. The panel reloads it when you save.
 
 | Link key | Meaning |
 | --- | --- |
-| `name` | Label. Defaults to the address. |
-| `url` | Required. Without a scheme, `https://` is added. A value starting with `-` is refused. Other schemes and absolute paths are handed to `xdg-open`. |
+| `name` | Label. Defaults to the address. At most 200 characters are shown. |
+| `url` | Required. Without a scheme, `https://` is added. A value starting with `-` or containing control characters is refused. Other schemes and absolute paths are handed to `xdg-open`. A link whose address is longer than 4096 characters is left out. |
 | `app` | `true` opens an `http` or `https` link with `omarchy-launch-webapp`. |
-| `icon` | Optional Nerd Font glyph. |
+| `icon` | Optional Nerd Font glyph (one or two characters). |
+
+The panel draws at most 200 links at a time and says so when there are more;
+typing narrows the list down to the ones you want.
 
 ## Remove
 
@@ -83,7 +87,8 @@ rm -f ~/.config/omarchy/quicklinks.json
 - `~/.config/omarchy/quicklinks.json` is the only file the plugin uses. It reads
   it, creates it only through **Edit links** when it is missing, and removes
   group and other permissions from it when the plugin loads, when the panel opens
-  and when the file changes.
+  and when the file changes. If it is a symlink, the file it points to keeps its
+  permissions.
 - Copying sends the address to `wl-copy` on standard input, and no notification
   is sent. Your clipboard history, if you run one, will keep it.
 - Opening a link passes its address to `xdg-open` or `omarchy-launch-webapp` as
